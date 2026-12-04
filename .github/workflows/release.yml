@@ -13,7 +13,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: athenox14/plaste
+  IMAGE_NAME: oikwos/plaste  # dépôt transféré chez Oikwos : le GITHUB_TOKEN ne peut plus pousser sous athenox14
 
 jobs:
   create-release:
