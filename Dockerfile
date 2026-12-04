@@ -46,10 +46,14 @@ COPY src ./src
 # Le `test` de taille est la garde qui manquait : un no-op ne doit plus jamais
 # pouvoir passer pour un serveur. Le binaire reel depasse largement 5 Mo
 # (tantivy, hiqlite, rustls).
+#
+# `cargo clean -p plaste` et non plus `rm .fingerprint/plaste-*` : depuis que
+# rust:1 a pris une version de cargo qui range les empreintes ailleurs (nouvelle
+# disposition du build-dir), le `rm` ne visait plus rien et la garde de taille
+# bloquait chaque image (constaté le 02/12 et le 04/12/2026).
 RUN --mount=type=cache,id=plaste-cargo-registry,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=plaste-cargo-target,sharing=locked,target=/app/target \
-    rm -f target/release/plaste \
-    && rm -rf target/release/.fingerprint/plaste-* \
+    cargo clean --release -p plaste \
     && cargo build --release \
     && taille=$(stat -c%s target/release/plaste) \
     && if [ "$taille" -lt 5000000 ]; then \
