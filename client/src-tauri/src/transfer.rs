@@ -105,10 +105,10 @@ pub fn humanize(err: &reqwest::Error) -> String {
     format!("Erreur réseau : {}", err)
 }
 
-fn http() -> reqwest::Client {
-    // ponytail: un client neuf par commande. Tauri sérialise chaque appel séparément, et le
-    // coût d'un pool TCP tout neuf est négligeable devant un transfert de plusieurs Gio.
-    reqwest::Client::new()
+/// Client partagé (pool de connexions et init TLS réutilisés) ; le clone est un simple Arc.
+pub(crate) fn http() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(reqwest::Client::new).clone()
 }
 
 // ---------- diagnostic de connexion ----------

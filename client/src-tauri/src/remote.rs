@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::transfer::humanize;
+use crate::transfer::{http, humanize};
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SubFolder {
@@ -29,10 +29,6 @@ pub struct FileEntry {
 pub struct FolderContents {
     pub folders: Vec<SubFolder>,
     pub files: Vec<FileEntry>,
-}
-
-fn http() -> reqwest::Client {
-    reqwest::Client::new()
 }
 
 /// Vérifie le code de statut et rend une phrase lisible, sinon désérialise le corps.

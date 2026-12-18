@@ -40,10 +40,14 @@ pub struct PlasteClient {
     pub base_url: String,
     pub token: String,
     http: reqwest::Client,
-    // Cache of downloaded file bytes by file_id: 50 entries / 5 min TTL, meant to
+    // Cache of downloaded file bytes by file_id: 256 MiB / 5 min TTL, meant to
     // avoid re-downloading the same file repeatedly during a sync pass.
     dl_cache: Cache<i64, Vec<u8>>,
 }
+
+const DL_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Au-delà, un fichier n'est pas mis en cache (il viderait le cache à lui seul).
+const DL_CACHE_MAX_FILE: usize = 32 * 1024 * 1024;
 
 fn retry_policy() -> ExponentialBuilder {
     ExponentialBuilder::default().with_max_times(3)
@@ -56,7 +60,8 @@ impl PlasteClient {
             token,
             http: reqwest::Client::new(),
             dl_cache: Cache::builder()
-                .max_capacity(50)
+                .weigher(|_k, v: &Vec<u8>| v.len().try_into().unwrap_or(u32::MAX))
+                .max_capacity(DL_CACHE_MAX_BYTES)
                 .time_to_live(Duration::from_secs(5 * 60))
                 .build(),
         }
@@ -135,7 +140,9 @@ impl PlasteClient {
         .await
         .map_err(|e| e.to_string())?
         .to_vec();
-        self.dl_cache.insert(file_id, bytes.clone()).await;
+        if bytes.len() <= DL_CACHE_MAX_FILE {
+            self.dl_cache.insert(file_id, bytes.clone()).await;
+        }
         Ok(bytes)
     }
 
