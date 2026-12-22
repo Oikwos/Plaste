@@ -828,25 +828,26 @@ impl ChunkStore {
         Ok(false)
     }
 
-    /// Removes a chunk blob from storage. Missing blob is not an error (already gone). For a
-    /// shard/replica-routed chunk, deletes from every recorded location (best-effort) and
-    /// clears its `chunk_locations` rows; falls back to the single hot `Operator` for legacy
-    /// chunks with no recorded locations, same as before this feature existed.
+    /// Removes a chunk blob from storage. Missing blob is not an error (already gone). Deletes
+    /// from every recorded location (best-effort) and from BOTH tiers: `chunk_locations` only
+    /// knows where a chunk was written, not that it was demoted to cold since. The
+    /// `chunk_access` row goes last, so a failed delete stays visible to the gc sweep.
     pub async fn delete_chunk(&self, hash: &str) -> std::io::Result<()> {
-        let locations = self.locations_for(hash).await;
-        if locations.is_empty() {
-            return self.op().delete(&self.path_for(hash)).await.map_err(to_io_err);
-        }
         let path = self.path_for(hash);
-        for loc in &locations {
+        for loc in &self.locations_for(hash).await {
             if let Ok(cfg) = loc.config_json() {
                 if let Ok(op) = Self::build_operator(&loc.kind, &cfg) {
                     let _ = op.delete(&path).await;
                 }
             }
         }
+        self.op().delete(&path).await.map_err(to_io_err)?;
+        if let Some(cold) = &self.cold {
+            cold.delete(&path).await.map_err(to_io_err)?;
+        }
         if let Some(db) = &self.db {
             let _ = db.execute("DELETE FROM chunk_locations WHERE hash = $1", hiqlite::params!(hash.to_string())).await;
+            let _ = db.execute("DELETE FROM chunk_access WHERE hash = $1", hiqlite::params!(hash.to_string())).await;
         }
         Ok(())
     }

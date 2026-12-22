@@ -17,6 +17,8 @@ fast_rsync = "0.2.0"
 fastcdc = "4.0.1"
 futures-util = "0.3.33"
 governor = "0.10.4"
+# Pas de `auto-heal` : il efface la base et la refait depuis le journal raft. Essaye le 22/12/2026 sur une
+# copie de la prod, ou le journal etait incomplet : fichiers d'utilisateurs perdus.
 hiqlite = { version = "0.14.0", default-features = false, features = ["sqlite", "macros"] }
 mime_guess = "2.0.5"
 opendal = { version = "0.57.0", features = ["services-fs", "services-s3"] }
