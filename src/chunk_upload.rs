@@ -141,6 +141,7 @@ async fn finalize(
     ctx: TokenCtx,
     Json(req): Json<FinalizeReq>,
 ) -> Result<Json<files::UploadResp>, ApiErr> {
+    files::check_upload_folder(&state, &ctx, req.folder_id).await?;
     let mut real_size: i64 = 0;
     for hash in &req.manifest {
         let row = chunk_row(&state, hash)

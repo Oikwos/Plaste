@@ -60,7 +60,7 @@ const SHARE_COLUMNS: &str = "id, resource_type, resource_id, owner_token_id, sha
 /// helps guess another.
 const SHARE_TOKEN_BYTES: usize = 16;
 
-fn generate_share_token() -> String {
+pub(crate) fn generate_share_token() -> String {
     use aes_gcm::aead::{Generate, Key};
     let bytes: [u8; 32] = Key::<aes_gcm::Aes256Gcm>::generate().into();
     base64::Engine::encode(
@@ -77,7 +77,7 @@ fn generate_share_token() -> String {
 /// memory-hard, so cracking a leaked `shares` table costs real money per guess. The per-hash
 /// salt means two shares protected by the same password get different hashes, so the table
 /// can't be swept with one precomputed dictionary.
-fn hash_password(password: &str) -> Result<String, ApiErr> {
+pub(crate) fn hash_password(password: &str) -> Result<String, ApiErr> {
     let salt = SaltString::generate(&mut argon2::password_hash::rand_core::OsRng);
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
@@ -347,6 +347,17 @@ fn check_owner_or_admin(ctx: &TokenCtx, owner_token_id: i64) -> Result<(), ApiEr
     }
 }
 
+/// Reject an expiry we can't parse rather than storing it and silently treating the share
+/// as non-expiring: an owner who asked for an expiry must not get an eternal link.
+pub(crate) fn check_expiry(expires_at: Option<&str>) -> Result<(), ApiErr> {
+    match expires_at {
+        Some(s) if chrono::DateTime::parse_from_rfc3339(s).is_err() => {
+            Err((StatusCode::BAD_REQUEST, "expires_at must be an rfc3339 timestamp"))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn valid_permission(p: &str) -> bool {
     matches!(p, "read" | "write" | "comment")
 }
@@ -381,13 +392,7 @@ async fn create_share(
     let owner_token_id = resource_owner(&state, &req.resource_type, req.resource_id).await?;
     check_owner_or_admin(&ctx, owner_token_id)?;
 
-    // Reject an expiry we can't parse rather than storing it and silently treating the share
-    // as non-expiring: an owner who asked for an expiry must not get an eternal link.
-    if let Some(expires_at) = &req.expires_at {
-        if chrono::DateTime::parse_from_rfc3339(expires_at).is_err() {
-            return Err((StatusCode::BAD_REQUEST, "expires_at must be an rfc3339 timestamp"));
-        }
-    }
+    check_expiry(req.expires_at.as_deref())?;
 
     let share_token = generate_share_token();
     let password_hash = match req.password.as_deref() {

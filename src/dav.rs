@@ -84,7 +84,9 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < o.len() {
         if o[i] == b'%' && i + 2 < o.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            // Sur les octets : découper la chaîne paniquerait au milieu d'un caractère.
+            let hex = std::str::from_utf8(&o[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -433,6 +435,12 @@ mod tests {
     fn decode_puis_reencode_un_nom_reel() {
         let nom = "Mon Film (2026) — édition finale.mp4";
         assert_eq!(percent_decode(&href_encode(nom)), nom);
+    }
+
+    #[test]
+    fn pourcent_suivi_d_un_accent_ne_panique_pas() {
+        assert_eq!(percent_decode("%aé"), "%aé");
+        assert_eq!(percent_decode("100%é"), "100%é");
     }
 
     #[test]

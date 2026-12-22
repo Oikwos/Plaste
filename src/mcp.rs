@@ -113,7 +113,11 @@ async fn ctx_for_token(state: &AppState, token: &str) -> Result<TokenCtx, String
         )
         .await
         .map_err(|_| "db error".to_string())?;
-    ctx.ok_or_else(|| "invalid token".to_string())
+    let ctx = ctx.ok_or_else(|| "invalid token".to_string())?;
+    if crate::auth::is_expired(&ctx.expires_at) {
+        return Err("token expired".to_string());
+    }
+    Ok(ctx)
 }
 
 struct SubFolderRow {
