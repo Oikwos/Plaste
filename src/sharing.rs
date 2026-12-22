@@ -845,24 +845,37 @@ async fn serve_public_file(
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "decode error"))?,
     );
 
+    // Le premier morceau est lu AVANT de repondre : une fois l'en-tete 200 parti, une erreur de lecture ne se
+    // voit plus que par une connexion coupee, sans rien dans les journaux.
+    let first = match manifest.first() {
+        Some(hash) => Some(state.storage.read_chunk(hash).await.map_err(|e| {
+            tracing::error!("partage {} illisible : {e}", share.id);
+            (StatusCode::INTERNAL_SERVER_ERROR, "file unreadable")
+        })?),
+        None => None,
+    };
+
     record_access(&state, share.id, "download_count").await;
 
     // Stream chunk-by-chunk rather than `read_manifest`-ing the whole file into a Vec: this
     // service stores large files, and buffering one in memory per concurrent download is how a
     // public endpoint turns into an OOM. Peak memory is now one decrypted chunk per transfer.
     let storage = state.storage.clone();
-    let stream = futures_util::stream::unfold(0usize, move |i| {
+    let stream = futures_util::stream::unfold((0usize, first), move |(i, first)| {
         let storage = storage.clone();
         let manifest = manifest.clone();
         async move {
             if i >= manifest.len() {
                 return None;
             }
-            let item = storage
-                .read_chunk(&manifest[i])
-                .await
-                .map(axum::body::Bytes::from);
-            Some((item, i + 1))
+            let item = match first {
+                Some(bytes) => Ok(bytes),
+                None => storage.read_chunk(&manifest[i]).await,
+            };
+            if let Err(e) = &item {
+                tracing::error!("partage interrompu au morceau {i} : {e}");
+            }
+            Some((item.map(axum::body::Bytes::from), (i + 1, None)))
         }
     });
 
