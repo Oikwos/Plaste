@@ -113,7 +113,21 @@ impl KeyRing {
 
     fn persist(data_dir: &Path, file: &KeyFile) -> io::Result<()> {
         let json = serde_json::to_string_pretty(file).map_err(io::Error::other)?;
-        std::fs::write(Self::key_file_path(data_dir), json)
+        // Clés maîtresses : lisibles du seul compte du service, et jamais à moitié écrites
+        // (une coupure pendant l'écriture rendrait tous les morceaux indéchiffrables).
+        let path = Self::key_file_path(data_dir);
+        let tmp = path.with_extension("json.tmp");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&tmp)?;
+        io::Write::write_all(&mut f, json.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(tmp, path)
     }
 
     /// The key id and cipher used for new writes.

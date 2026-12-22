@@ -181,6 +181,8 @@ async fn create_upload(
     let folder_id: Option<i64> = meta.get("folder_id").and_then(|v| v.parse().ok());
     let expected_base_version: Option<i64> = meta.get("expected_base_version").and_then(|v| v.parse().ok());
 
+    crate::files::check_upload_folder(&state, &ctx, folder_id).await?;
+
     if ctx.used_bytes + total_size > ctx.quota_bytes {
         return Err((StatusCode::PAYLOAD_TOO_LARGE, "quota exceeded"));
     }

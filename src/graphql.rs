@@ -2,7 +2,6 @@ use async_graphql::{Context, EmptySubscription, Object, Result as GqlResult, Sch
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode},
     routing::get,
     response::{Html, IntoResponse},
     Router,
@@ -404,37 +403,6 @@ impl From<&mut hiqlite::Row<'_>> for FavoriteOwnerRow {
     fn from(row: &mut hiqlite::Row<'_>) -> Self {
         Self { owner_token_id: row.get("owner_token_id") }
     }
-}
-
-/// Mirrors tags.rs/comments.rs's `resource_exists`: only files/folders, non-deleted.
-async fn gql_resource_exists(state: &AppState, resource_type: &str, resource_id: i64) -> GqlResult<bool> {
-    let table = match resource_type {
-        "file" | "files" => "files",
-        "folder" | "folders" => "folders",
-        _ => return Ok(false),
-    };
-    let sql = format!("SELECT id FROM {table} WHERE id = $1 AND deleted_at IS NULL");
-    let row: Option<IdRow> = state.db.query_map_optional(sql, params!(resource_id)).await.map_err(gerr)?;
-    Ok(row.is_some())
-}
-
-async fn gql_resource_name(state: &AppState, resource_type: &str, resource_id: i64) -> Option<String> {
-    let table = match resource_type {
-        "file" | "files" => "files",
-        "folder" | "folders" => "folders",
-        _ => return None,
-    };
-    let sql = format!("SELECT name FROM {table} WHERE id = $1");
-    struct NameRow {
-        name: String,
-    }
-    impl From<&mut hiqlite::Row<'_>> for NameRow {
-        fn from(row: &mut hiqlite::Row<'_>) -> Self {
-            Self { name: row.get("name") }
-        }
-    }
-    let fetched: Option<NameRow> = state.db.query_map_optional(sql, params!(resource_id)).await.ok().flatten();
-    fetched.map(|r| r.name)
 }
 
 // ---------- sharing ----------
@@ -1160,7 +1128,7 @@ impl Query {
             .map_err(gerr)?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
-            let name = gql_resource_name(state, &r.resource_type, r.resource_id).await;
+            let name = crate::tags::resource_name(state, tok, &r.resource_type, r.resource_id).await;
             out.push(Favorite {
                 id: ID(r.id.to_string()),
                 resource_type: r.resource_type,
@@ -1695,7 +1663,7 @@ impl Mutation {
         if tag.owner_token_id != tok.id {
             return Err(async_graphql::Error::new("not owner"));
         }
-        if !gql_resource_exists(state, &resource_type, rid).await? {
+        if !crate::tags::resource_readable(state, tok, &resource_type, rid).await.map_err(|(_, m)| async_graphql::Error::new(m))? {
             return Err(async_graphql::Error::new("resource not found"));
         }
         let created_at = chrono::Utc::now().to_rfc3339();
@@ -1749,7 +1717,7 @@ impl Mutation {
         let tok = ctx_of(gctx)?;
         let state = gctx.data::<AppState>()?;
         let rid = parse_id(&resource_id)?;
-        if !gql_resource_exists(state, &resource_type, rid).await? {
+        if !crate::tags::resource_readable(state, tok, &resource_type, rid).await.map_err(|(_, m)| async_graphql::Error::new(m))? {
             return Err(async_graphql::Error::new("resource not found"));
         }
         let created_at = chrono::Utc::now().to_rfc3339();
@@ -1814,8 +1782,14 @@ impl Mutation {
         let owner_token_id = gql_resource_owner(state, &resource_type, rid).await?;
         gql_check_owner_or_admin(tok, owner_token_id)?;
 
-        let share_token = uuid::Uuid::new_v4().to_string();
-        let password_hash = password.as_deref().map(|p| blake3::hash(p.as_bytes()).to_hex().to_string());
+        // Mêmes règles que POST /shares : échéance lisible, jeton et empreinte communs.
+        crate::sharing::check_expiry(expires_at.as_deref()).map_err(|(_, m)| async_graphql::Error::new(m))?;
+        let share_token = crate::sharing::generate_share_token();
+        let password_hash = password
+            .as_deref()
+            .map(crate::sharing::hash_password)
+            .transpose()
+            .map_err(|(_, m)| async_graphql::Error::new(m))?;
         let created_at = chrono::Utc::now().to_rfc3339();
 
         let id_row: IdRow = state
@@ -1968,7 +1942,7 @@ impl Mutation {
         if resource_type != "file" && resource_type != "folder" {
             return Err(async_graphql::Error::new("invalid resource_type"));
         }
-        if !gql_resource_exists(state, &resource_type, rid).await? {
+        if !crate::comments::resource_commentable(state, tok, &resource_type, rid).await.map_err(|(_, m)| async_graphql::Error::new(m))? {
             return Err(async_graphql::Error::new("resource not found"));
         }
         let mentions = extract_mentions_gql(&body);
@@ -2494,29 +2468,14 @@ pub fn build_schema(db: hiqlite::Client) -> PlasteSchema {
 
 async fn graphql_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    // Extracteur commun à toutes les routes : lui seul vérifie aussi l'échéance du jeton.
+    ctx: TokenCtx,
     req: GraphQLRequest,
-) -> Result<GraphQLResponse, (StatusCode, &'static str)> {
-    let token = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .ok_or((StatusCode::UNAUTHORIZED, "missing authorization header"))?;
-
-    let ctx: Option<TokenCtx> = state
-        .db
-        .query_map_optional(
-            "SELECT id, owner, is_admin, quota_bytes, used_bytes, expires_at FROM tokens WHERE token = $1",
-            params!(token),
-        )
-        .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "db error"))?;
-    let ctx = ctx.ok_or((StatusCode::UNAUTHORIZED, "invalid token"))?;
-
+) -> GraphQLResponse {
     let schema = Schema::build(Query, Mutation, EmptySubscription).finish();
     let mut gql_req = req.into_inner();
     gql_req = gql_req.data(ctx).data(state);
-    Ok(schema.execute(gql_req).await.into())
+    schema.execute(gql_req).await.into()
 }
 
 async fn playground() -> impl IntoResponse {

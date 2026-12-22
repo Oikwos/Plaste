@@ -30,7 +30,7 @@ impl From<&mut hiqlite::Row<'_>> for TokenCtx {
 }
 
 /// Returns true if `expires_at` (an rfc3339 timestamp, if present) is in the past.
-fn is_expired(expires_at: &Option<String>) -> bool {
+pub(crate) fn is_expired(expires_at: &Option<String>) -> bool {
     expires_at
         .as_deref()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
@@ -86,10 +86,12 @@ impl FromRequestParts<AppState> for TokenCtx {
                     .ok_or((StatusCode::UNAUTHORIZED, "missing authorization header"))?;
                 (
                     // La session doit être valide ET non expirée : une ligne
-                    // périmée ne vaut pas mieux qu'un cookie inventé.
+                    // périmée ne vaut pas mieux qu'un cookie inventé. Même format
+                    // que la valeur stockée (rfc3339, « T ») : la comparaison est
+                    // textuelle, et `datetime('now')` met une espace à la place.
                     "SELECT t.id, t.owner, t.is_admin, t.quota_bytes, t.used_bytes, t.expires_at \
                      FROM sessions s JOIN tokens t ON t.id = s.token_id \
-                     WHERE s.id = $1 AND s.expires_at > datetime('now')",
+                     WHERE s.id = $1 AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%S', 'now')",
                     sid,
                 )
             }
@@ -116,9 +118,13 @@ impl FromRequestParts<AppState> for TokenCtx {
 /// On compare le nom exact après découpage, jamais par `contains` — sinon un
 /// cookie nommé `autre_plaste_session` passerait pour le bon.
 pub fn session_depuis_cookies(brut: &str) -> Option<String> {
+    cookie_value(brut, crate::konnect::SESSION_COOKIE)
+}
+
+pub(crate) fn cookie_value(brut: &str, name: &str) -> Option<String> {
     brut.split(';')
         .filter_map(|p| p.trim().split_once('='))
-        .find(|(k, _)| *k == crate::konnect::SESSION_COOKIE)
+        .find(|(k, _)| *k == name)
         .map(|(_, v)| v.trim().to_string())
         .filter(|v| !v.is_empty())
 }
@@ -167,8 +173,10 @@ pub async fn bootstrap_admin(state: &AppState) {
         .unwrap();
     let count: i64 = count_row.get("count");
     if count == 0 {
-        let token = std::env::var("PLASTE_ADMIN_TOKEN")
-            .unwrap_or_else(|_| format!("admin-{}", uuid::Uuid::new_v4()));
+        let provided = std::env::var("PLASTE_ADMIN_TOKEN").ok();
+        let token = provided
+            .clone()
+            .unwrap_or_else(|| format!("admin-{}", uuid::Uuid::new_v4()));
         let created_at = chrono::Utc::now().to_rfc3339();
         state
             .db
@@ -178,8 +186,11 @@ pub async fn bootstrap_admin(state: &AppState) {
             )
             .await
             .unwrap();
-        tracing::info!("bootstrap admin token: {token}");
-        println!("PLASTE ADMIN TOKEN: {token}");
+        // Affiché seulement s'il vient d'être généré : un jeton fourni par
+        // l'exploitant est déjà connu de lui et n'a rien à faire dans les journaux.
+        if provided.is_none() {
+            println!("PLASTE ADMIN TOKEN: {token}");
+        }
     }
 }
 

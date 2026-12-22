@@ -101,6 +101,17 @@ async fn get_owned_file(state: &AppState, ctx: &TokenCtx, id: i64, action: Actio
     Ok(file)
 }
 
+/// Dossier de destination d'un envoi : il faut le droit d'écriture dessus. Commun aux
+/// trois voies d'envoi (multipart, morceaux, tus), l'identifiant vient du client.
+pub(crate) async fn check_upload_folder(state: &AppState, ctx: &TokenCtx, folder_id: Option<i64>) -> Result<(), ApiErr> {
+    match folder_id {
+        Some(id) if !acl::check_access(&state.db, ctx, "folder", id, Action::Write).await => {
+            Err((StatusCode::NOT_FOUND, "folder not found"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Outcome of `store_new_version`: either a normal new version, or a detected conflict
 /// resolved by spinning off a separate "conflicted copy" file (original left untouched).
 pub(crate) enum StoreOutcome {
@@ -574,6 +585,7 @@ async fn upload(
     let name = fields.name.ok_or((StatusCode::BAD_REQUEST, "missing name"))?;
     let data = fields.data.ok_or((StatusCode::BAD_REQUEST, "missing file"))?;
     let folder_id = fields.folder_id;
+    check_upload_folder(&state, &ctx, folder_id).await?;
 
     // Quota check (using ctx snapshot from auth extractor; fine for MVP).
     let new_size = data.len() as i64;
@@ -709,7 +721,7 @@ async fn download(
         total,
         "application/octet-stream",
         &HeaderMap::new(),
-        Some(format!("attachment; filename=\"{}\"", file.name)),
+        Some(format!("attachment; filename=\"{}\"", crate::sharing::sanitize_filename(&file.name))),
     ))
 }
 
@@ -813,6 +825,13 @@ fn reponse_contenu(
     );
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(longueur));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    // Contenu déposé par un utilisateur, servi sous son vrai type depuis notre
+    // origine : `sandbox` l'isole et y interdit tout script. Le PDF en est exempté,
+    // la visionneuse intégrée des navigateurs refuse de s'ouvrir dans un bac à sable.
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if mime != "application/pdf" {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    }
     if let Some(d) = disposition.and_then(|d| HeaderValue::from_str(&d).ok()) {
         h.insert(header::CONTENT_DISPOSITION, d);
     }

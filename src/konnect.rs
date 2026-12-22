@@ -41,6 +41,10 @@ const STATE_MINUTES: i64 = 15;
 
 pub const SESSION_COOKIE: &str = "plaste_session";
 
+/// Lie la connexion au navigateur qui l'a demarree : sans lui, un `state` valide
+/// obtenu par un tiers suffirait a connecter la victime au compte de ce tiers.
+const STATE_COOKIE: &str = "plaste_oauth_state";
+
 struct Config {
     base_url: String,
     client_id: String,
@@ -133,7 +137,11 @@ async fn login(State(state): State<AppState>, Query(q): Query<LoginQuery>) -> Re
         encode(&etat),
         encode(&defi),
     );
-    Redirect::temporary(&url).into_response()
+    let cookie = format!(
+        "{STATE_COOKIE}={etat}; Path=/auth/konnect; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
+        STATE_MINUTES * 60
+    );
+    ([(header::SET_COOKIE, cookie)], Redirect::temporary(&url)).into_response()
 }
 
 /// Encodage minimal pour composant de requete. `urlencoding` n'est pas dans les
@@ -181,7 +189,11 @@ impl From<&mut hiqlite::Row<'_>> for JetonTrouve {
     }
 }
 
-async fn callback(State(state): State<AppState>, Query(q): Query<CallbackQuery>) -> Response {
+async fn callback(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<CallbackQuery>,
+) -> Response {
     let Some(cfg) = Config::from_env() else {
         return erreur(StatusCode::NOT_IMPLEMENTED, "SSO KonnectID non configure");
     };
@@ -191,6 +203,13 @@ async fn callback(State(state): State<AppState>, Query(q): Query<CallbackQuery>)
     let (Some(code), Some(etat)) = (q.code, q.state) else {
         return erreur(StatusCode::BAD_REQUEST, "code ou state manquant");
     };
+    let browser_state = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|c| crate::auth::cookie_value(c, STATE_COOKIE));
+    if browser_state.as_deref() != Some(etat.as_str()) {
+        return erreur(StatusCode::BAD_REQUEST, "connexion commencee dans un autre navigateur");
+    }
 
     // Le `state` est consomme : un code d'autorisation ne doit pas pouvoir etre
     // rejoue, et la ligne fait justement office de jeton a usage unique.
@@ -258,6 +277,11 @@ async fn callback(State(state): State<AppState>, Query(q): Query<CallbackQuery>)
     let Ok(corps): Result<serde_json::Value, _> = rep.json().await else {
         return erreur(StatusCode::BAD_GATEWAY, "userInfo illisible");
     };
+    // KonnectID laisse saisir librement le champ `email` : seul `email_verified`
+    // atteste que l'adresse appartient au compte. Sans lui, l'adresse ne prouve rien.
+    if deballe(&corps).get("email_verified").and_then(|v| v.as_bool()) != Some(true) {
+        return erreur(StatusCode::FORBIDDEN, "adresse email non verifiee par KonnectID");
+    }
     let Some(email) = deballe(&corps)
         .get("email")
         .and_then(|v| v.as_str())

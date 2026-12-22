@@ -34,7 +34,7 @@ pub async fn init_schema(db: &hiqlite::Client) {
     .expect("comments schema init");
 }
 
-type ApiErr = (StatusCode, &'static str);
+pub(crate) type ApiErr = (StatusCode, &'static str);
 
 /// `pub` pour la cible de fuzzing (caisse separee, API publique seulement).
 pub fn extract_mentions(body: &str) -> Vec<String> {
@@ -53,20 +53,23 @@ pub fn extract_mentions(body: &str) -> Vec<String> {
     out
 }
 
-async fn resource_exists(state: &AppState, resource_type: &str, resource_id: i64) -> Result<bool, ApiErr> {
+/// Existe (non supprimée) ET l'appelant a le droit de la commenter.
+pub(crate) async fn resource_commentable(state: &AppState, ctx: &TokenCtx, resource_type: &str, resource_id: i64) -> Result<bool, ApiErr> {
     let table = match resource_type {
         "file" => "files",
         "folder" => "folders",
         _ => return Ok(false),
     };
     let sql = format!("SELECT COUNT(*) AS count FROM {table} WHERE id = $1 AND deleted_at IS NULL");
-    let mut row = state
+    // La ligne n'est pas `Send` : elle ne doit pas vivre jusqu'à l'attente suivante.
+    let count: i64 = state
         .db
         .query_raw_one(sql, params!(resource_id))
         .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "db error"))?;
-    let count: i64 = row.get("count");
-    Ok(count > 0)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "db error"))?
+        .get("count");
+    Ok(count > 0
+        && crate::acl::check_access(&state.db, ctx, resource_type, resource_id, crate::acl::Action::Comment).await)
 }
 
 #[derive(Deserialize)]
@@ -92,7 +95,7 @@ async fn create_comment(
     if req.resource_type != "file" && req.resource_type != "folder" {
         return Err((StatusCode::BAD_REQUEST, "invalid resource_type"));
     }
-    if !resource_exists(&state, &req.resource_type, req.resource_id).await? {
+    if !resource_commentable(&state, &ctx, &req.resource_type, req.resource_id).await? {
         return Err((StatusCode::NOT_FOUND, "resource not found"));
     }
 

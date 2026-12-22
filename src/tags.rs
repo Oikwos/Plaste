@@ -203,14 +203,21 @@ impl From<&mut hiqlite::Row<'_>> for FavoriteEntryRow {
 
 // ---------- helpers ----------
 
-/// Checks that a resource (file or folder, non-deleted) exists.
+/// Type ACL ("file"/"folder") et table d'une ressource ; `None` pour un type inconnu.
 /// ponytail: only "files"/"folders" resource types are supported; unknown
 /// types are treated as not-found rather than a hard 400.
-async fn resource_exists(state: &AppState, resource_type: &str, resource_id: i64) -> Result<bool, (StatusCode, &'static str)> {
-    let table = match resource_type {
-        "file" | "files" => "files",
-        "folder" | "folders" => "folders",
-        _ => return Ok(false),
+fn resource_kind(resource_type: &str) -> Option<(&'static str, &'static str)> {
+    match resource_type {
+        "file" | "files" => Some(("file", "files")),
+        "folder" | "folders" => Some(("folder", "folders")),
+        _ => None,
+    }
+}
+
+/// Existe (non supprimée) ET l'appelant peut la lire. Partagée avec graphql.rs.
+pub(crate) async fn resource_readable(state: &AppState, ctx: &TokenCtx, resource_type: &str, resource_id: i64) -> Result<bool, (StatusCode, &'static str)> {
+    let Some((kind, table)) = resource_kind(resource_type) else {
+        return Ok(false);
     };
     let sql = format!("SELECT id FROM {table} WHERE id = $1 AND deleted_at IS NULL");
     let row: Option<IdRow> = state
@@ -218,29 +225,27 @@ async fn resource_exists(state: &AppState, resource_type: &str, resource_id: i64
         .query_map_optional(sql, params!(resource_id))
         .await
         .map_err(db_err)?;
-    Ok(row.is_some())
+    Ok(row.is_some() && crate::acl::check_access(&state.db, ctx, kind, resource_id, crate::acl::Action::Read).await)
 }
 
-async fn resource_name(state: &AppState, resource_type: &str, resource_id: i64) -> Option<String> {
-    let table = match resource_type {
-        "file" | "files" => "files",
-        "folder" | "folders" => "folders",
-        _ => return None,
-    };
-    let sql = format!("SELECT name FROM {table} WHERE id = $1");
+/// Nom d'une ressource, si l'appelant y a droit. Le propriétaire voit encore le nom
+/// d'un élément à la corbeille, que l'ACL considère comme inexistant.
+pub(crate) async fn resource_name(state: &AppState, ctx: &TokenCtx, resource_type: &str, resource_id: i64) -> Option<String> {
+    let (kind, table) = resource_kind(resource_type)?;
     struct NameRow {
         name: String,
+        owner_token_id: i64,
     }
     impl From<&mut hiqlite::Row<'_>> for NameRow {
         fn from(row: &mut hiqlite::Row<'_>) -> Self {
-            Self { name: row.get("name") }
+            Self { name: row.get("name"), owner_token_id: row.get("owner_token_id") }
         }
     }
-    let fetched: Option<NameRow> = match state.db.query_map_optional(sql, params!(resource_id)).await {
-        Ok(v) => v,
-        Err(_) => None,
-    };
-    fetched.map(|r| r.name)
+    let sql = format!("SELECT name, owner_token_id FROM {table} WHERE id = $1");
+    let row: NameRow = state.db.query_map_optional(sql, params!(resource_id)).await.ok().flatten()?;
+    let allowed = row.owner_token_id == ctx.id
+        || crate::acl::check_access(&state.db, ctx, kind, resource_id, crate::acl::Action::Read).await;
+    allowed.then_some(row.name)
 }
 
 // ---------- tags ----------
@@ -341,7 +346,7 @@ async fn attach_tag(
         return Err((StatusCode::FORBIDDEN, "not owner"));
     }
 
-    if !resource_exists(&state, &req.resource_type, req.resource_id).await? {
+    if !resource_readable(&state, &ctx, &req.resource_type, req.resource_id).await? {
         return Err((StatusCode::NOT_FOUND, "resource not found"));
     }
 
@@ -448,7 +453,7 @@ async fn add_favorite(
     ctx: TokenCtx,
     Json(req): Json<FavoriteReq>,
 ) -> Result<Json<FavoriteResp>, (StatusCode, &'static str)> {
-    if !resource_exists(&state, &req.resource_type, req.resource_id).await? {
+    if !resource_readable(&state, &ctx, &req.resource_type, req.resource_id).await? {
         return Err((StatusCode::NOT_FOUND, "resource not found"));
     }
 
@@ -498,7 +503,7 @@ async fn list_favorites(
 
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        let name = resource_name(&state, &r.resource_type, r.resource_id).await;
+        let name = resource_name(&state, &ctx, &r.resource_type, r.resource_id).await;
         out.push(FavoriteEntry {
             id: r.id,
             resource_type: r.resource_type,
