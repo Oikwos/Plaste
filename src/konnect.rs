@@ -91,6 +91,23 @@ fn erreur(code: StatusCode, msg: &str) -> Response {
     (code, Json(serde_json::json!({ "error": msg }))).into_response()
 }
 
+/// Chemin de ce service uniquement : une adresse complete, `//hote` ou `/\\hote` enverrait
+/// l'utilisateur tout juste connecte sur un site tiers. Vide = reponse JSON (client lourd).
+fn redirection_locale(r: &str) -> bool {
+    r.is_empty()
+        || (r.starts_with('/')
+            && !r[1..].starts_with(['/', '\\'])
+            && !r.contains(|c: char| c.is_control()))
+}
+
+#[test]
+fn redirection_hors_du_service_refusee() {
+    assert!(redirection_locale("") && redirection_locale("/") && redirection_locale("/ui?a=1"));
+    for r in ["https://x.fr", "//x.fr", "/\\x.fr", "/\t/x.fr", "x.fr"] {
+        assert!(!redirection_locale(r), "{r}");
+    }
+}
+
 #[derive(Deserialize)]
 struct LoginQuery {
     /// Ou renvoyer le navigateur une fois connecte. Absent = on rend le jeton
@@ -104,6 +121,10 @@ async fn login(State(state): State<AppState>, Query(q): Query<LoginQuery>) -> Re
     let Some(cfg) = Config::from_env() else {
         return erreur(StatusCode::NOT_IMPLEMENTED, "SSO KonnectID non configure");
     };
+
+    if !q.redirect.as_deref().is_none_or(redirection_locale) {
+        return erreur(StatusCode::BAD_REQUEST, "redirect must be a local path");
+    }
 
     let etat = uuid::Uuid::new_v4().to_string();
     let verifier = nouveau_verifier();

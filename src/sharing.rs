@@ -881,7 +881,13 @@ async fn serve_public_file(
             (header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox".to_string()),
             // Hotlinked images get hit on every page view; revocation still takes effect
             // within this window.
-            (header::CACHE_CONTROL, "public, max-age=300".to_string()),
+            // A password-protected share must never land in a shared cache: the URL alone would then
+            // serve it to anyone.
+            (
+                header::CACHE_CONTROL,
+                if share.password_hash.is_some() { "private, no-store" } else { "public, max-age=300" }
+                    .to_string(),
+            ),
         ];
         return Ok((headers, axum::body::Body::from_stream(stream)).into_response());
     }
