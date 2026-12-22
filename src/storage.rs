@@ -583,40 +583,43 @@ impl ChunkStore {
         ))
     }
 
-    /// The pre-multi-backend read path: hot/cold tiering via `self.op()`/`self.cold`, unchanged.
+    /// The pre-multi-backend read path: hot/cold tiering via `self.op()`/`self.cold`.
+    ///
+    /// `chunk_access.tier` n'est qu'un indice de l'endroit ou chercher d'abord : `demote_to_cold` deplace le
+    /// blob PUIS met la ligne a jour, donc un arret entre les deux laisse un blob froid note « hot ». Le
+    /// croire sur parole rendait ce fichier illisible pour toujours (lien public vide du 07/10 au 22/12/2026).
     async fn read_legacy(&self, hash: &str) -> std::io::Result<Vec<u8>> {
-        let tier = self.tier_of(hash).await;
         let path = self.path_for(hash);
-        if tier == "cold" {
-            let cold = self.cold.as_ref().expect("chunk_access says cold but no cold tier attached");
-            let bytes = cold.read(&path).await.map_err(to_io_err)?.to_vec();
-            // Promote back to hot on read: realistic tiering behavior — data that's
-            // re-accessed after going cold is likely to be accessed again soon.
-            self.op().write(&path, bytes.clone()).await.map_err(to_io_err)?;
-            let _ = cold.delete(&path).await;
-            if let Some(db) = &self.db {
-                let now = chrono::Utc::now().to_rfc3339();
-                let _ = db
-                    .execute(
-                        "UPDATE chunk_access SET tier = 'hot', last_accessed = $1 WHERE hash = $2",
-                        hiqlite::params!(now, hash.to_string()),
-                    )
-                    .await;
+        let hot = if self.tier_of(hash).await == "cold" { None } else { Some(self.op().read(&path).await) };
+        let bytes = match (hot, &self.cold) {
+            (Some(Ok(b)), _) => b.to_vec(),
+            (Some(Err(e)), None) => return Err(to_io_err(e)),
+            (_, cold) => {
+                let cold = cold.as_ref().expect("chunk_access says cold but no cold tier attached");
+                match cold.read(&path).await {
+                    Ok(b) => {
+                        // Promote back to hot on read: realistic tiering behavior — data that's
+                        // re-accessed after going cold is likely to be accessed again soon.
+                        let bytes = b.to_vec();
+                        self.op().write(&path, bytes.clone()).await.map_err(to_io_err)?;
+                        let _ = cold.delete(&path).await;
+                        bytes
+                    }
+                    // Une lecture concurrente vient peut-etre de le remonter au chaud.
+                    Err(e) => self.op().read(&path).await.map_err(|_| to_io_err(e))?.to_vec(),
+                }
             }
-            Ok(bytes)
-        } else {
-            let bytes = self.op().read(&path).await.map_err(to_io_err)?.to_vec();
-            if let Some(db) = &self.db {
-                let now = chrono::Utc::now().to_rfc3339();
-                let _ = db
-                    .execute(
-                        "UPDATE chunk_access SET last_accessed = $1 WHERE hash = $2",
-                        hiqlite::params!(now, hash.to_string()),
-                    )
-                    .await;
-            }
-            Ok(bytes)
+        };
+        if let Some(db) = &self.db {
+            let now = chrono::Utc::now().to_rfc3339();
+            let _ = db
+                .execute(
+                    "UPDATE chunk_access SET tier = 'hot', last_accessed = $1 WHERE hash = $2",
+                    hiqlite::params!(now, hash.to_string()),
+                )
+                .await;
         }
+        Ok(bytes)
     }
 
     /// Deplace UN chunk du chaud vers le froid. Rend `false` si le blob n'existe
@@ -1199,6 +1202,24 @@ mod tests {
         assert!(cold_dir.join(&rel).exists(), "le blob doit etre au froid");
 
         assert_eq!(store.read_chunk(hash).await.unwrap(), data);
+
+        // Demotion interrompue : blob deja au froid, ligne encore a « hot ».
+        assert!(store.demote_to_cold(hash).await.unwrap());
+        db.execute("UPDATE chunk_access SET tier = 'hot' WHERE hash = $1", hiqlite::params!(hash.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(store.read_chunk(hash).await.unwrap(), data);
+        assert!(hot_dir.join(&rel).exists(), "le blob doit etre remonte au chaud");
+
+        // L'inverse : ligne « cold », blob au chaud.
+        db.execute("UPDATE chunk_access SET tier = 'cold' WHERE hash = $1", hiqlite::params!(hash.to_string()))
+            .await
+            .unwrap();
+        store.read_legacy(hash).await.expect("lu au chaud malgre la ligne");
+
+        // Perdu des deux cotes : une erreur, pas une panique.
+        std::fs::remove_file(hot_dir.join(&rel)).unwrap();
+        assert!(store.read_chunk(hash).await.is_err());
     }
 
     async fn setup_store_with_db() -> (ChunkStore, hiqlite::Client, tempfile::TempDir) {
