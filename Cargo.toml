@@ -17,7 +17,7 @@ fast_rsync = "0.2.0"
 fastcdc = "4.0.1"
 futures-util = "0.3.33"
 governor = "0.10.4"
-hiqlite = { version = "0.14.0", default-features = false, features = ["sqlite", "macros"] }
+hiqlite = { version = "0.14.0", default-features = false, features = ["sqlite", "macros", "auto-heal"] }
 mime_guess = "2.0.5"
 opendal = { version = "0.57.0", features = ["services-fs", "services-s3"] }
 # `json` : l'echange de code KonnectID envoie et recoit du JSON (konnect.rs).

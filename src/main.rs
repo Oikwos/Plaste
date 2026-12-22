@@ -100,6 +100,37 @@ async fn main() {
     auth::bootstrap_admin(&state).await;
     breadcrumb!("auth::bootstrap_admin returned");
 
+    // Sans arret propre, hiqlite n'enregistre pas jusqu'ou il est alle : au redemarrage il rejoue ses
+    // dernieres ecritures (fichiers en double et compteurs faux, constates le 22/12/2026).
+    let shutdown_db = state.db.clone();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        let term = async {
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("SIGTERM handler")
+                .recv()
+                .await;
+        };
+        #[cfg(not(unix))]
+        let term = std::future::pending::<()>();
+        tokio::select! {
+            _ = term => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        match shutdown_db.shutdown().await {
+            Ok(()) => tracing::info!("database closed cleanly"),
+            Err(e) => tracing::error!("database shutdown failed: {e}"),
+        }
+        std::process::exit(0);
+    });
+
+    // Avant toute ecriture : voir `gc::reconcile_refcounts`.
+    match gc::reconcile_refcounts(&state.db).await {
+        Ok(n) if n > 0 => tracing::warn!("{n} chunk refcounts corrected from the manifests"),
+        Ok(_) => {}
+        Err(e) => tracing::error!("refcount reconciliation failed: {e}"),
+    }
+
     // Reprise des envois tus recus mais jamais assembles. Immediatement au
     // demarrage — c'est le cas qui compte, puisqu'un arret pendant l'assemblage
     // est justement ce qui les laisse en plan — puis toutes les 10 min pour
@@ -157,8 +188,11 @@ async fn main() {
     let gc_db = state.db.clone();
     let gc_storage = state.storage.clone();
     tokio::spawn(async move {
+        let mut delay = std::time::Duration::from_secs(5 * 60);
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+            // Premier passage peu apres le demarrage, puis toutes les 6 h.
+            tokio::time::sleep(delay).await;
+            delay = std::time::Duration::from_secs(6 * 60 * 60);
             match gc::sweep_orphaned_chunks(&gc_db, &gc_storage).await {
                 Ok(n) if n > 0 => tracing::info!("chunk gc swept {n} orphaned chunks"),
                 Ok(_) => {}
