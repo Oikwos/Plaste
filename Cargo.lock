@@ -3381,6 +3381,7 @@ dependencies = [
  "chrono",
  "fast_rsync",
  "fastcdc",
+ "fs4 1.1.1",
  "futures-util",
  "governor",
  "hiqlite",

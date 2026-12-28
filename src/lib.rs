@@ -28,5 +28,6 @@ pub mod tags;
 pub mod tiering;
 pub mod trash;
 pub mod tus;
+pub mod url_import;
 
 pub use state::AppState;

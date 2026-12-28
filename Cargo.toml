@@ -15,6 +15,7 @@ blake3 = "1.8.5"
 chrono = { version = "0.4.45", features = ["serde"] }
 fast_rsync = "0.2.0"
 fastcdc = "4.0.1"
+fs4 = "1.1.1"
 futures-util = "0.3.33"
 governor = "0.10.4"
 # Pas de `auto-heal` : il efface la base et la refait depuis le journal raft. Essaye le 22/12/2026 sur une

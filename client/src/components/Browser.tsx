@@ -3,7 +3,7 @@
 // POURQUOI aucun gestionnaire d'état (Redux/Zustand) : il y a une seule vue, un seul
 // dossier courant et une liste de transferts. Trois `useState` suffisent.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { listen } from "@tauri-apps/api/event";
@@ -36,6 +36,7 @@ export function Browser({
   const [loading, setLoading] = useState(true);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [shareLink, setShareLink] = useState<string | null>(null);
+  const [imports, setImports] = useState<api.UrlImport[]>([]);
 
   const currentId = path[path.length - 1].id;
 
@@ -70,6 +71,57 @@ export function Browser({
       un.then((f) => f());
     };
   }, []);
+
+  const refreshImports = useCallback(async () => {
+    try {
+      setImports(await api.importList(baseUrl, token));
+    } catch {
+      // Serveur plus ancien, ou coupure passagère : la liste des imports est accessoire.
+    }
+  }, [baseUrl, token]);
+
+  useEffect(() => {
+    refreshImports();
+  }, [refreshImports]);
+
+  // Le serveur télécharge seul : on ne l'interroge que tant qu'un import est en cours.
+  const activeImports = imports.filter(api.importActive).length;
+  useEffect(() => {
+    if (!activeImports) return;
+    const timer = setInterval(refreshImports, 3000);
+    return () => clearInterval(timer);
+  }, [activeImports, refreshImports]);
+
+  // Un import de moins = un fichier de plus, peut-être dans le dossier affiché.
+  const previousActive = useRef(0);
+  useEffect(() => {
+    if (activeImports < previousActive.current) refresh();
+    previousActive.current = activeImports;
+  }, [activeImports, refresh]);
+
+  async function handleImportUrl() {
+    const url = window.prompt(
+      "Lien direct du fichier (5 Go au maximum).\nLe serveur le télécharge lui-même, même si tu fermes l'application :",
+      "",
+    );
+    if (!url) return;
+    setError("");
+    try {
+      await api.importUrl(baseUrl, token, url, currentId);
+      refreshImports();
+    } catch (e) {
+      setError(api.errorText(e));
+    }
+  }
+
+  async function handleImportRemove(id: string) {
+    try {
+      await api.importRemove(baseUrl, token, id);
+      refreshImports();
+    } catch (e) {
+      setError(api.errorText(e));
+    }
+  }
 
   function finish(id: string, ok: boolean, text: string) {
     setTransfers((list) => list.map((t) => (t.id === id ? { ...t, done: { ok, text } } : t)));
@@ -178,6 +230,9 @@ export function Browser({
           <button onClick={handleUpload} className="rounded-lg bg-neutral-900 px-3 py-1.5 text-sm font-medium text-white">
             Téléverser…
           </button>
+          <button onClick={handleImportUrl} className="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm">
+            Importer un lien…
+          </button>
           <button onClick={handleNewFolder} className="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm">
             Nouveau dossier
           </button>
@@ -265,6 +320,52 @@ export function Browser({
           </ul>
         )}
       </section>
+
+      {imports.length > 0 && (
+        <section className="mt-6 rounded-xl border border-neutral-200 bg-white shadow-sm">
+          <h2 className="border-b border-neutral-200 px-4 py-2.5 text-sm font-medium text-neutral-700">
+            Imports par lien
+          </h2>
+          <ul className="divide-y divide-neutral-100">
+            {imports.map((i) => (
+              <li key={i.id} className="px-4 py-2.5">
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span className="truncate" title={i.source}>
+                    {i.name ?? i.source}
+                  </span>
+                  {i.status !== "assembling" && (
+                    <button
+                      className="shrink-0 text-xs text-neutral-500 hover:underline"
+                      onClick={() => handleImportRemove(i.id)}
+                    >
+                      {api.importActive(i) ? "Annuler" : "Retirer"}
+                    </button>
+                  )}
+                </div>
+                {i.status === "downloading" && i.total !== null && i.total > 0 && (
+                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-neutral-200">
+                    <div
+                      className="h-full bg-neutral-900"
+                      style={{ width: `${Math.round((i.received / i.total) * 100)}%` }}
+                    />
+                  </div>
+                )}
+                <p className={`mt-1 text-xs ${i.error ? "text-red-700" : "text-neutral-500"}`}>
+                  {i.error ??
+                    {
+                      queued: "En attente…",
+                      downloading: `${api.humanSize(i.received)}${i.total ? ` / ${api.humanSize(i.total)}` : ""}`,
+                      assembling: "Enregistrement…",
+                      done: `Importé (${api.humanSize(i.received)})`,
+                      cancelled: "Annulé",
+                      error: "Échec",
+                    }[i.status]}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {transfers.length > 0 && (
         <section className="mt-6 rounded-xl border border-neutral-200 bg-white shadow-sm">
