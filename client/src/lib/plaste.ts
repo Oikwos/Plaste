@@ -104,6 +104,26 @@ export const shareCreate = (
     expiresAt,
   });
 
+export type UrlImport = {
+  id: string;
+  name: string | null;
+  source: string;
+  status: "queued" | "downloading" | "assembling" | "done" | "error" | "cancelled";
+  received: number;
+  total: number | null;
+  error: string | null;
+};
+
+export const importUrl = (baseUrl: string, token: string, url: string, folderId: number | null) =>
+  invoke<UrlImport>("import_url", { baseUrl, token, url, folderId });
+export const importList = (baseUrl: string, token: string) =>
+  invoke<UrlImport[]>("import_list", { baseUrl, token });
+export const importRemove = (baseUrl: string, token: string, id: string) =>
+  invoke<void>("import_remove", { baseUrl, token, id });
+
+export const importActive = (i: UrlImport) =>
+  i.status === "queued" || i.status === "downloading" || i.status === "assembling";
+
 /// Formate une taille pour l'affichage. Doublon assumé du `human_size` Rust : le côté Rust
 /// s'en sert dans ses messages d'erreur, le côté TS dans les listes — un aller-retour IPC
 /// par ligne de tableau serait absurde.

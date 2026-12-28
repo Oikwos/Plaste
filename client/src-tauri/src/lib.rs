@@ -129,6 +129,9 @@ pub fn run() {
             remote::remote_update_file,
             remote::remote_delete_file,
             remote::share_create,
+            remote::import_url,
+            remote::import_list,
+            remote::import_remove,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

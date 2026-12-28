@@ -21,7 +21,7 @@ use tokio::io::AsyncWriteExt;
 use crate::{auth::TokenCtx, db::IdRow, AppState};
 
 const TUS_VERSION: &str = "1.0.0";
-const TUS_MAX_SIZE: i64 = 5 * 1024 * 1024 * 1024; // 5GB cap
+pub(crate) const TUS_MAX_SIZE: i64 = 5 * 1024 * 1024 * 1024; // 5GB cap
 
 pub async fn init_schema(db: &hiqlite::Client) {
     const SCHEMA: &[&str] = &[r#"CREATE TABLE IF NOT EXISTS tus_uploads (
@@ -69,7 +69,7 @@ fn partial_dir() -> std::path::PathBuf {
     data_dir().join("tus_partial")
 }
 
-fn partial_path(id: &str) -> std::path::PathBuf {
+pub(crate) fn partial_path(id: &str) -> std::path::PathBuf {
     partial_dir().join(id)
 }
 
@@ -329,7 +329,7 @@ async fn patch_upload(
 /// `current_version_id` update) with the regular upload/office-save paths.
 /// Prend `owner_token_id` et non un `&TokenCtx` : seul l'identifiant du jeton
 /// servait, et la reprise au demarrage n'a pas de contexte de requete a fournir.
-async fn finish_upload(
+pub(crate) async fn finish_upload(
     state: &AppState,
     owner_token_id: i64,
     id: &str,

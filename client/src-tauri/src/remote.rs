@@ -145,6 +145,73 @@ pub async fn remote_delete_file(
     }
 }
 
+// ---------- import depuis un lien ----------
+
+/// Un import exécuté par le serveur (`/imports`) : rien ne passe par ce poste.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct UrlImport {
+    pub id: String,
+    pub name: Option<String>,
+    pub source: String,
+    pub status: String,
+    pub received: i64,
+    pub total: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn import_url(
+    base_url: String,
+    token: String,
+    url: String,
+    folder_id: Option<i64>,
+) -> Result<UrlImport, String> {
+    let base_url = crate::account::normalize_base_url(&base_url)?;
+    let resp = http()
+        .post(format!("{base_url}/imports"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "url": url.trim(), "folder_id": folder_id }))
+        .send()
+        .await
+        .map_err(|e| humanize(&e))?;
+    // Le serveur explique ces refus en français (lien interdit, deux imports déjà en cours).
+    if matches!(resp.status().as_u16(), 400 | 409) {
+        return Err(resp.text().await.unwrap_or_default());
+    }
+    json_or_message(resp, "l'import du lien").await
+}
+
+#[tauri::command]
+pub async fn import_list(base_url: String, token: String) -> Result<Vec<UrlImport>, String> {
+    let base_url = crate::account::normalize_base_url(&base_url)?;
+    let resp = http()
+        .get(format!("{base_url}/imports"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| humanize(&e))?;
+    json_or_message(resp, "la liste des imports").await
+}
+
+/// Annule un import en cours, ou retire de la liste un import terminé.
+#[tauri::command]
+pub async fn import_remove(base_url: String, token: String, id: String) -> Result<(), String> {
+    let base_url = crate::account::normalize_base_url(&base_url)?;
+    let resp = http()
+        .delete(format!("{base_url}/imports/{id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| humanize(&e))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else if resp.status().as_u16() == 409 {
+        Err(resp.text().await.unwrap_or_default())
+    } else {
+        Err(crate::transfer::status_message(resp.status(), "l'annulation"))
+    }
+}
+
 // ---------- partage public ----------
 
 #[derive(Serialize)]

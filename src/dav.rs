@@ -78,7 +78,7 @@ fn segments(chemin: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let o = s.as_bytes();
     let mut out = Vec::with_capacity(o.len());
     let mut i = 0;

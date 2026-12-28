@@ -2,7 +2,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use plaste::{admin, audit, auth, chunk_upload, comments, db, files, folders, gc, graphql, dav, groups, keymgmt, konnect, mcp,
-    ratelimit, retention, search, share_page, sharing, state::AppState, storage, storage_backends, tags, tiering, trash, tus};
+    ratelimit, retention, search, share_page, sharing, state::AppState, storage, storage_backends, tags, tiering, trash, tus, url_import};
 
 // TEMPORARY: startup breadcrumbs for diagnosing a silent-exit-0 bug that only reproduces
 // inside the container. Bypasses the tracing subscriber entirely (raw eprintln! + explicit
@@ -38,6 +38,7 @@ async fn main() {
     files::init_schema(&db).await;
     tiering::init_schema(&db).await;
     tus::init_schema(&db).await;
+    url_import::init_schema(&db).await;
     storage_backends::init_schema(&db).await;
     breadcrumb!("all init_schema calls returned");
 
@@ -141,6 +142,7 @@ async fn main() {
     // injoignable au demarrage.
     let reprise_state = state.clone();
     tokio::spawn(async move {
+        url_import::resume_pending(&reprise_state).await;
         tus::reprendre_envois_inacheves(&reprise_state).await;
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(600));
         interval.tick().await; // le premier tick est immediat, on vient de le faire
@@ -236,6 +238,7 @@ async fn main() {
         .merge(storage_backends::router())
         .merge(tags::router())
         .merge(trash::router())
+        .merge(url_import::router())
         // Meme raison que pour files: la valeur par defaut d'axum (2 Mio)
         // s'appliquait aux PATCH tus, ce qui bornait chaque tranche a 2 Mio sans
         // que rien ne le dise. 8 Mio est sans risque ici : une tranche est

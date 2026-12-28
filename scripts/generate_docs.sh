@@ -64,6 +64,27 @@ Notes for clients:
 - Statistics are aggregate only (counts plus last access time). No per-visitor data — no IP,
   user agent or visit history — is recorded.
 
+## Import from a link
+
+The server downloads the URL itself; nothing goes through the caller's connection
+(`Authorization: Bearer <token>` required).
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| POST | `/imports` | `{url, folder_id?: int, name?: string}` | `202` import |
+| GET | `/imports` | — | the caller's last 50 imports |
+| DELETE | `/imports/{id}` | — | `204`: cancels a running import, or forgets a finished one (the file stays) |
+
+An import is `{id, name, source, folder_id, status, received, total, error, created_at}`, with
+`status` one of `queued`, `downloading`, `assembling`, `done`, `error`, `cancelled`. `total` is
+null when the source does not announce a size.
+
+- Limits: 5 GB per file, 2 running imports per token (`409` beyond), 4 for the whole server
+  (the others stay `queued`), 6 hours, and 20 GiB always left free on the data disk.
+- Only public Internet addresses are contacted; private, loopback, link-local and NAT64-wrapped
+  private addresses are refused, on every redirect.
+- Interrupted downloads resume when the source supports `Range`, including after a restart.
+
 SHARING_DOC
   echo "## Desktop client"
   echo
